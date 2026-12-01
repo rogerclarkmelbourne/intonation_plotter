@@ -1,0 +1,2017 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Intonation plotter</title>
+  <link rel="icon" href="favicon.ico" type="image/x-icon">
+  <style>
+    html, body
+    {
+      height: 100%;
+    }
+
+    body 
+    {
+      font-family: system-ui, sans-serif;
+      background: #101827;
+      color: #f8fafc;
+
+      /* The whole page is a single row: sidebar | canvas. */
+      margin: 0;
+      display: flex;
+      height: 100vh;   /* fallback */
+      height: 100dvh;  /* accounts for mobile browser chrome */
+      overflow: hidden;
+    }
+    
+    .panel 
+	{
+      background: #1e293b;
+      border-radius: 16px;
+      margin: 0;
+      padding: 6px;
+    }
+
+    /* Fixed-width controls column: always exactly 140px. */
+    .sidebar
+    {
+      flex: 0 0 140px;    /* don't grow, don't shrink */
+      width: 140px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 6px;
+      box-sizing: border-box;
+      overflow-y: auto;   /* scroll only if the window is shorter than the controls */
+    }
+
+    /* Everything the sidebar doesn't use: the plot, plus the history
+       scrollbar underneath it. */
+    .canvas-area
+    {
+      flex: 1 1 auto;     /* <- this is what makes the canvas fill the rest */
+      min-width: 0;       /* let the flex item shrink below its content size */
+      min-height: 0;
+      padding: 8px 8px 8px 4px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    /* Horizontal scrollbar that chooses which 600-sample window is shown.
+       Drawn by hand instead of using native overflow scrolling: some
+       Chromium builds hide OS scrollbars, and this way the bar always looks
+       the same and its thumb can be exactly as long as the visible fraction
+       of the history. */
+    .timeline
+    {
+      position: relative;
+      flex: 0 0 auto;
+      width: 100%;
+      height: 14px;
+      box-sizing: border-box;
+      border-radius: 7px;
+      background: #1e293b;
+      cursor: pointer;
+      touch-action: none;      /* we handle the drag ourselves */
+      user-select: none;
+    }
+
+    .timeline:focus-visible
+    {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
+
+    .timeline-thumb
+    {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      left: 0;
+      width: 0;                 /* sized by syncTimeline() */
+      border-radius: 5px;
+      background: #64748b;
+      will-change: transform;
+    }
+
+    .timeline:hover .timeline-thumb
+    {
+      background: #94a3b8;
+    }
+
+    .timeline.is-live .timeline-thumb
+    {
+      background: #38bdf8;      /* thumb sits at the right end: showing "now" */
+    }
+
+    .timeline.is-empty .timeline-thumb
+    {
+      background: #475569;
+      opacity: 0.5;             /* nothing to scroll yet */
+    }
+    
+    button, input
+    {
+      font: inherit;
+      padding: 3px;
+      border-radius: 5px;
+      border: 1px solid #64748b;
+    }
+    
+    button 
+	{
+	    cursor: pointer; 
+	    margin-right: 8px; 
+	}
+
+    button:disabled
+    {
+      /* Dark, muted and obviously "off" on the dark panel. */
+      background: #334155;
+      color: #94a3b8;
+      border-color: #475569;
+      cursor: not-allowed;
+    }
+
+    /* Everything in the narrow panel must fit its 128px content box. */
+    .panel button
+    {
+      display: block;
+      width: 100%;
+      margin: 0 0 6px;
+      box-sizing: border-box;
+      white-space: normal;   /* wrap the label instead of overflowing */
+      font-size: 13px;
+    }
+
+    .panel label
+    {
+      display: block;
+      margin: 0 0 6px;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+
+    /* Capture switch: two stacked radio options rather than text inputs. */
+    .radio-group
+    {
+      margin: 2px 0 8px;
+      padding: 0;
+      border: 0;
+    }
+
+    .radio-group legend
+    {
+      padding: 0;
+      margin: 0 0 4px;
+      font-size: 12px;
+      line-height: 1.3;
+      color: #cbd5e1;
+    }
+
+    .radio-group label
+    {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: auto;
+      margin: 0 0 3px;
+      padding: 0;
+      border: 0;
+      font-size: 12px;
+      line-height: 1.3;
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+
+    .radio-group input[type="radio"]
+    {
+      width: auto;
+      margin: 0;
+      flex: 0 0 auto;
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+	
+    .primary 
+	{ 
+	  background: #38bdf8; 
+	  color: #082f49; 
+	}
+	
+    .note 
+    {
+      font-size: 36px;
+      font-weight: bold;
+      text-align: center;
+    }
+    
+    .frequency 
+    {
+      font-size: 28px;
+      text-align: center;
+    }
+    
+    .status 
+    {
+      font-size: 12px;
+      font-weight: bold;
+      text-align: center;
+      margin-top: 10px;
+    }
+    
+    .muted 
+    {
+        color: #94a3b8; 
+    }
+    
+    label 
+    {
+        margin: 12px 0; 
+    }
+    
+    input 
+    {
+        width: 60px; 
+    }
+
+    /* Reference-frequency box: 5px narrower than the default input width. */
+    #target
+    {
+        width: 55px;
+    }
+    
+	canvas 
+	{
+      /* No fixed pixels: the canvas takes exactly the box it is given.
+         The drawing code reads the real size with getBoundingClientRect(). */
+      display: block;      /* removes the inline-element gap under the canvas */
+      flex: 1 1 auto;      /* fill the height left over above the scrollbar */
+      min-height: 0;
+      width: 100%;
+      height: 100%;
+      background: #0f172a;
+      border-radius: 2px;
+    }
+	
+	.pitch-meter 
+	{
+	  max-width: 360px;
+	  margin: 12px auto;
+	  text-align: center;
+	}
+
+	.pitch-meter svg 
+	{
+	  width: 100%;
+	  overflow: visible;
+	}
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+	<div class="panel">    
+	    <label>Reference frequency<input id="target" type="number" min="430" max="450" step="0.1" value="440">(Hz)</label>
+        <button class="primary" id="start-stop">Start microphone</button>
+
+		<button id="reset-data" title="Clear the recorded history (available while the microphone is stopped)">Reset data</button>
+		<fieldset class="radio-group" style="padding:2px;border:2px solid grey">
+			<legend>Record audio</legend>
+			<label for="record-audio-off" style="float:left"><input type="radio" name="record-audio" id="record-audio-off" value="off" checked>Off</label>
+			<label for="record-audio-on" style="float:left;padding-left:5px;"><input type="radio" name="record-audio" id="record-audio-on" value="on">On</label>
+		</fieldset>
+		<button id="play-recording" disabled
+		        title="Plays back only the stretches where a tone was detected (available while the microphone is stopped)">Play recording</button>
+		<button id="rewind-playback" disabled
+		        title="Back to the beginning of the recording (available while the audio is not playing or recording)"
+		        aria-label="Back to the beginning of the recording">&lt;&lt;</button>
+	</div>
+
+	<div class="panel" style="height:270px;">
+    <div class="note" id="note">--</div>
+    <div class="frequency" id="frequency">-- Hz</div>
+
+	
+	<div class="pitch-meter">
+		<svg id="pitchGauge" viewBox="0 0 320 190" role="img" aria-label="Pitch error needle meter">
+
+		<path d="M 35 145 A 125 125 0 0 1 97.5 36.7" fill="none" stroke="#fb7185" stroke-width="8" stroke-linecap="round"/>
+
+		<path d="M 97.5 36.7 A 125 125 0 0 1 222.5 36.7"   fill="none" stroke="#4ade80" stroke-width="8" stroke-linecap="round"/>
+
+		<path d="M 222.5 36.7 A 125 125 0 0 1 285 145"   fill="none" stroke="#fbbf24" stroke-width="8" stroke-linecap="round"/>
+
+		<!-- Correct pitch center -->
+		<circle cx="160" cy="20" r="7" fill="#4ade80"/>
+
+		<!-- Needle pivot -->
+		<g id="needle" transform="rotate(0 160 145)">
+		  <line x1="160" y1="145" x2="160" y2="34" stroke="#f8fafc" stroke-width="4" stroke-linecap="round"/>
+		  <circle cx="160" cy="145" r="10" fill="#38bdf8" stroke="#f8fafc" stroke-width="2"/>
+		</g>
+
+		<!-- Labels -->
+		<text x="35" y="175" fill="#fb7185"  font-size="30" text-anchor="middle" id="pitchLimitsTextLower">---</text>
+		<text x="160" y="5" fill="#4ade80"  font-size="30" text-anchor="middle">0</text>
+		<text x="285" y="175" fill="#fbbf24" font-size="30" text-anchor="middle" id="pitchLimitsTextUpper">---</text>
+		</svg>
+	</div>
+
+    <div class="status" id="status">Waiting for microphone</div>
+    <p id="confidence" class="muted" style="text-align:center"> Waiting for audio</p>
+	</div>
+			<button class="primary" id="fullscreen">Toggle fullscreen</button>
+  </aside>
+
+  <main class="canvas-area">
+    <canvas id="graph"></canvas>
+    <div class="timeline" id="timeline" role="scrollbar" tabindex="0"
+         aria-label="History: choose which 600 samples are shown"
+         aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <div class="timeline-thumb" id="timelineThumb"></div>
+    </div>
+  </main>
+</body>
+  
+  
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $("graph");
+const timeline = $("timeline");
+const timelineThumb = $("timelineThumb");
+const ctx = canvas.getContext("2d");
+const pitchLimitsCents = 100;
+$('pitchLimitsTextLower').textContent = "-"+pitchLimitsCents;
+$('pitchLimitsTextUpper').textContent = pitchLimitsCents;
+let audioContext;
+let analyser;
+let microphone;
+let stream;
+let animationId;
+let buffer;
+let running = false;
+let starting = false;        // start() is still acquiring the microphone
+let restartBusy = false;     // a space-bar restart is already in flight
+
+
+function noteFromFrequency(freq)
+{
+  const A4 = Number($("target").value);
+ 
+  const midi = Math.round(69 + 12 * Math.log2(freq / A4));
+  const names = ["C", "C#", "D", "E♭", "E", "F", "F#", "G", "G#", "A", "B♭", "B"];
+  const name = names[((midi % 12) + 12) % 12];
+  const octave = Math.floor(midi / 12) - 1;
+  const exact = A4 * Math.pow(2, (midi - 69) / 12);
+  const cents = (1200 * Math.log2(freq / exact)).toFixed(0);
+
+  return { name: name + octave, exact, cents, midi };
+}
+
+// YIN-style fundamental-frequency estimator.
+function detectPitch(data, sampleRate) 
+{
+  const size = data.length;
+  let energy = 0;
+
+  for (let i = 0; i < size; i++)
+  {
+    energy += data[i] * data[i];
+  }
+
+  const rms = Math.sqrt(energy / size);
+  if (rms < 0.001)
+  {
+     return null;
+  }
+  
+  const minFreq = 150;
+  const maxFreq = 1300;// NOTE. THIS VALUE NEEDS TO BE APPROX 20% HIGHER THAN THE FREQUENCY OF THE HIGHEST NOTE
+  const minTau = Math.floor(sampleRate / maxFreq);
+  const maxTau = Math.min(Math.floor(sampleRate / minFreq), Math.floor(size / 2) - 1);
+
+  const difference = new Float32Array(maxTau + 1);
+  const half = Math.floor(size / 2);
+
+  for (let tau = minTau; tau <= maxTau; tau++) 
+  {
+    let sum = 0;
+    for (let i = 0; i < half; i++)
+	{
+      const delta = data[i] - data[i + tau];
+      sum += delta * delta;
+    }
+    difference[tau] = sum;
+  }
+
+  // Cumulative mean normalized difference.
+  let cumulative = 0;
+  const cmnd = new Float32Array(maxTau + 1);
+  cmnd[0] = 1;
+
+  for (let tau = 1; tau <= maxTau; tau++) 
+  {
+    cumulative += difference[tau];
+    cmnd[tau] = cumulative > 0
+      ? difference[tau] * tau / cumulative
+      : 1;
+  }
+
+  // Select the first convincing minimum to reduce octave errors.
+  const threshold = 0.15;
+  let tauEstimate = -1;
+
+  for (let tau = minTau; tau <= maxTau; tau++) 
+  {
+    if (cmnd[tau] < threshold)
+	{
+      while (tau + 1 <= maxTau &&cmnd[tau + 1] < cmnd[tau]) 
+	  {
+        tau++;
+      }
+      tauEstimate = tau;
+      break;
+    }
+  }
+
+  if (tauEstimate === -1)
+  {
+	return null;
+  }
+
+  const left = cmnd[tauEstimate - 1] ?? cmnd[tauEstimate];
+  const center = cmnd[tauEstimate];
+  const right = cmnd[tauEstimate + 1] ?? center;
+  const denominator = left - 2 * center + right;
+
+  let adjustment = 0;
+  if (Math.abs(denominator) > 1e-9) 
+  {
+    adjustment = 0.5 * (left - right) / denominator;
+  }
+
+  const period = tauEstimate + adjustment;
+  if (period <= 0)
+  { 
+	return null;
+  }
+
+  const freq = sampleRate / period;
+  const noteData = noteFromFrequency(freq);
+
+
+  return {frequency: freq,clarity: 1 - center,rmsLevel:rms,notedata:noteData  };
+}
+
+function updateDisplay(result) 
+{
+  if (!result || result.clarity < 0.75) 
+  {
+    $("note").textContent = "--";
+    $("frequency").textContent = "-- Hz";
+    $("status").textContent = "Listening...";
+    $("status").style.color = "#94a3b8";
+    $("confidence").textContent =  "Play a louder";
+	  
+	resetPitchGauge();
+    
+	return;
+  }
+
+  const freq = result.frequency;
+  const detected = result.notedata;
+  const target = Number($("target").value);
+ // const tolerance = Math.max(1, Number($("tolerance").value) || 20);
+
+  $("note").textContent = detected.name;
+  $("frequency").textContent = freq.toFixed(0) + " Hz";
+
+  if (!Number.isFinite(target) || target <= 0)
+  {/*
+    $("deviation").textContent = "Enter a valid target frequency.";
+	*/
+    return;
+  }
+
+ // const cents = (1200 * Math.log2(freq / detected.exact)).toFixed(0);
+  	  
+  updatePitchGauge(result.notedata.cents);	
+
+  $("confidence").textContent = `Signal clarity: ${(result.clarity * 100).toFixed(0)}%`;
+  
+  return;
+}
+
+
+
+function updatePitchGauge(cents) 
+{
+
+  const cappedCents = Math.max(-1* pitchLimitsCents, Math.min(pitchLimitsCents, cents));
+
+
+  const angle = (cappedCents * 90)/pitchLimitsCents;// max angle is 90 deg for input of +/- pitchLimitsCents
+
+  document.getElementById("needle").setAttribute("transform", `rotate(${angle} 160 145)`);
+
+
+}
+
+function resetPitchGauge() 
+{
+  document.getElementById("needle").setAttribute("transform", "rotate(0 160 145)");
+  //document.getElementById("gaugeLabel").textContent = "Waiting for note";
+ // document.getElementById("gaugeLabel").style.color = "#94a3b8";
+}
+
+// Rolling retention window: a long take keeps only its most recent minutes
+// of pitch and audio data.
+const maxRecordingSeconds = 300;   // 5 minutes
+
+// Every sample still inside the retention window. The canvas shows a
+// 600-sample window into it, chosen by the scrollbar at the bottom.
+const data = [];
+let viewStart = 0;         // absolute index of the oldest visible sample
+let followLive = true;     // true while the window is pinned to the newest sample
+
+const d = new Date();
+let startTicks = lastTicks = d.getTime(); 
+
+// Drops pitch samples older than the retention window. `viewStart` is an
+// index into `data`, so it has to move back by the same number of samples.
+function trimRetainedData()
+{
+  const cutoff = performance.now() - maxRecordingSeconds * 1000;
+  let drop = 0;
+
+  while (drop < data.length && data[drop].recordedAt < cutoff)
+  {
+    drop++;
+  }
+
+  if (drop === 0)
+  {
+    return 0;
+  }
+
+  data.splice(0, drop);
+  viewStart = Math.max(0, viewStart - drop);
+
+  return drop;
+}
+
+function analyze() 
+{
+  if (!running) 
+  {
+	return;
+  }
+
+  // Long takes stay bounded: anything older than the retention window goes.
+  const trimmed = trimRetainedData();
+ 
+  analyser.getFloatTimeDomainData(buffer);
+
+  const result = detectPitch(buffer, audioContext.sampleRate);
+  
+  updateDisplay(result);
+  
+  if (result && (result.frequency >= 190) && (result.frequency < 1050))
+  {
+    // Only audio that produced a usable tone is kept for playback: the
+    // detector needs the same clarity the display uses.
+    if (result.clarity >= 0.75)
+    {
+      markAudioValid(capturedSamples - buffer.length, capturedSamples);
+    }
+
+    const d = new Date();
+
+	ticks = d.getTime();
+	if ((ticks - lastTicks) >= 100)
+	{
+		lastTicks=ticks;
+
+		// Append only; trimming keeps the history inside the retention window.
+		// The absolute audio sample position is stored with it so the playback
+		// cursor can be placed on the right point of the curve. The arrival
+		// time drives the retention window.
+		result.audioSample = capturedSamples;
+		result.recordedAt = performance.now();
+		data.push(result);
+		drawGraph(data);
+		updatePlaybackButtons();
+	}
+  }
+  if (trimmed > 0)
+  {
+    // The retention window shifted, so the plot and scrollbar follow it. This
+    // also covers frames where no new sample was pushed.
+    drawGraph(data);
+  }
+
+   animationId = requestAnimationFrame(analyze);
+}
+
+async function start()
+{
+  if (starting)
+  {
+    return;
+  }
+
+  starting = true;
+
+  // Starting a new take invalidates any paused playback position.
+  discardPlayback();
+
+  // No resetting while the microphone is starting or running: the sample
+  // history must not change under the recording loop.
+  $("reset-data").disabled = true;
+  $("play-recording").disabled = true;
+  $("rewind-playback").disabled = true;
+
+  try 
+  {
+    if (!navigator.mediaDevices?.getUserMedia) 
+	{
+		errorText = "Microphone access requires HTTPS or localhost in a supported browser." ;
+		$("status").textContent = errorText;
+		throw new Error(errorText);
+    }
+
+    $("status").textContent = "Requesting microphone...";
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      }
+    });
+
+    audioContext = new AudioContext();
+    await audioContext.resume();
+
+    microphone = audioContext.createMediaStreamSource(stream);
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0;
+
+    microphone.connect(analyser);
+    buffer = new Float32Array(analyser.fftSize);
+
+    startCapture(microphone);
+
+    running = true;
+
+    analyze();
+  } 
+  catch (error) 
+  {
+    $("status").textContent = "Microphone error";
+    $("confidence").textContent = error.message;
+
+    if (stream)
+	{
+		stream.getTracks().forEach(track => track.stop());
+	}
+
+    $("reset-data").disabled = false;
+    updatePlaybackButtons();
+  }
+  finally
+  {
+    starting = false;
+  }
+}
+
+async function stop() 
+{
+  running = false;
+  cancelAnimationFrame(animationId);
+
+  stopCapture();
+
+  if (stream) 
+  {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+  
+  if (audioContext) 
+  {
+    await audioContext.close();
+    audioContext = null;
+  }
+
+  $("note").textContent = "--";
+  $("frequency").textContent = "-- Hz";
+
+  $("status").textContent = "Microphone stopped";
+  $("confidence").textContent = "";
+
+  // Recording is over, so the history may be cleared again.
+  $("reset-data").disabled = false;
+
+  // The stored audio survives stopping: it can be played back now.
+  updatePlaybackButtons();
+}
+
+// Drops the pitch history and the stored audio of the current take. The
+// microphone is left alone, so this also works while recording.
+function clearTakeBuffers()
+{
+  data.length = 0;      // `data` is const, so empty it in place
+
+  // The stored audio belongs to that same session, so it goes too.
+  discardPlayback();
+  audioChunks.length = 0;
+  chunkBaseSample = 0;
+  capturedSamples = 0;
+
+  followLive = true;    // window snaps back to the (now empty) "now" edge
+  viewStart = -sampleWindow;
+}
+
+// Clears the recorded history. Only meaningful while the microphone is
+// stopped, so it is disabled while starting/running.
+function resetData()
+{
+  if (running || starting)
+  {
+    return;
+  }
+
+  clearTakeBuffers();
+  drawGraph(data);      // redraws the plot and resets the scrollbar
+  updatePlaybackButtons();
+}
+
+// Space bar: start a take, or throw the current one away and start again.
+async function restartTake()
+{
+  if (restartBusy || starting)
+  {
+    return;
+  }
+
+  restartBusy = true;
+
+  try
+  {
+    if (running)
+    {
+      // Keep the microphone open: only the captured buffers start over, so
+      // the new take begins straight away instead of re-acquiring the input.
+      clearTakeBuffers();
+      lastTicks = 0;          // don't wait 100 ms for the first new sample
+      drawGraph(data);
+      updatePlaybackButtons();
+      return;
+    }
+
+    // Not recording: drop anything left over, then start a fresh take.
+    if (stream || audioContext)
+    {
+      await stop();           // leftovers from a failed start
+    }
+
+    resetData();
+    await start();
+
+    $("start-stop").textContent = running ? "Stop microphone" : "Start microphone";
+  }
+  finally
+  {
+    restartBusy = false;
+  }
+}
+
+async function startStop()
+{
+	if (!running)
+	{
+		start();
+		$('start-stop').textContent = "Stop microphone";
+	}
+	else
+	{
+		stop();
+		$('start-stop').textContent = "Start micrphone";
+	}
+}
+
+async function fullscreen()
+{
+	// The browser is the source of truth, so Esc / F11 keep working too.
+	if (!document.fullscreenElement)
+	{
+		await openFullscreen();
+	}
+	else
+	{
+		await closeFullscreen();
+	}
+}
+
+
+const duration = 60;             // Total duration in seconds
+const sampleInterval = 0.1;      // One sample every 100 ms
+const samplesPerSecond = 10;
+
+// How many samples the canvas shows at once. The history in `data` may be
+// much longer; the scrollbar chooses which window is visible.
+const sampleWindow = Math.round(duration * samplesPerSecond);   // 600
+
+const startMidiNote = 55;        // G3
+const referenceMidiNote = 69;    // A4
+const referenceFrequency = 440;  // A4 = 440 Hz
+
+const margin = {  left: 40,  right: 40,  top: 24,  bottom: 58};
+
+const notes = [  "G3",  "G#3",  "A3",  "B♭3",  "B3",
+  "C4",  "C#4",  "D4",  "E♭4",  "E4",  "F4",  "F#4",  "G4",  "G#4",  "A4",  "B♭4",  "B4",
+  "C5",  "C#5",  "D5",  "E♭5",  "E5",  "F5",  "F#5",  "G5",  "G#5",  "A5",  "B♭5",  "B5", 
+];
+
+function midiToFrequency(midiNote) 
+{
+  return referenceFrequency * Math.pow(2, (midiNote - referenceMidiNote) / 12);
+}
+
+function frequencyToMidi(frequency) 
+{
+  return referenceMidiNote + 12 * Math.log2(frequency / referenceFrequency);
+}
+
+function timeToX(plotLeft,duration,plotWidth,time) 
+{
+	return plotLeft + (time / duration) * plotWidth;
+}
+
+function frequencyToY(plotBottom, plotHeight, frequency) {
+    const midi = 69 + 12 * Math.log2(frequency / 440);
+
+    // G3 is MIDI note 55, the first note in the grid.
+    const index = midi - 55;
+
+    return plotBottom - ((index + 0.5) / notes.length) * plotHeight;
+}
+
+function drawGraph(allData) 
+{
+  // Measure the CSS box the canvas was given (it is width/height:100%,
+  // so this is whatever space is left over by the sidebar).
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.max(1, Math.floor(rect.width));
+  const height = Math.max(1, Math.floor(rect.height));
+  const dpr = window.devicePixelRatio || 1;
+
+  // Only touch the backing store when the size actually changed: assigning
+  // canvas.width/height clears the canvas and resets all context state.
+  const pixelWidth = Math.round(width * dpr);
+  const pixelHeight = Math.round(height * dpr);
+
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) 
+  {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+
+  // Support high-resolution displays: draw in CSS pixels.
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const plotLeft = margin.left;
+  const plotRight = width - margin.right;
+  const plotTop = margin.top;
+  const plotBottom = height - margin.bottom;
+
+  const plotWidth = plotRight - plotLeft;
+  const plotHeight = plotBottom - plotTop;
+
+  // Only a window of the sample history is drawn. While `followLive` is set
+  // the window ends at the newest sample (and starts before index 0 while the
+  // buffer is still filling, which keeps "now" on the right edge). The
+  // scrollbar moves `viewStart` towards older samples.
+  const total = allData.length;
+  const liveStart = total - sampleWindow;              // negative until the buffer fills
+  const maxStart = Math.max(0, liveStart);
+
+  if (followLive) 
+  {
+    viewStart = liveStart;
+  }
+  else 
+  {
+    viewStart = Math.min(Math.max(viewStart, 0), maxStart);
+  }
+
+  const firstIndex = viewStart;                        // oldest sample on screen
+  const lastIndex = viewStart + sampleWindow - 1;      // newest sample on screen
+
+  // Absolute sample index -> x. One window width always maps onto the plot,
+  // so the grid stays put and the line slides underneath it.
+  const sampleToX = index => plotLeft + ((index - firstIndex) / sampleWindow) * plotWidth;
+
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+
+  for (let i = 0; i < notes.length; i++) 
+  {
+    const y = plotBottom - ((i + 0.5) / notes.length) * plotHeight;
+
+    ctx.beginPath();
+
+    ctx.strokeStyle = "#e0e6ee";//(i === 0 || i === 12 || i === 24)? "#a6b4c5": "#e0e6ee";
+    ctx.lineWidth = 1;//(i === 0 || i === 12 || i === 24)? 1.4: 1;
+
+    ctx.moveTo(plotLeft, y);
+    ctx.lineTo(plotRight, y);
+    ctx.stroke();
+
+    ctx.fillStyle = "#344054";
+    ctx.font = "13px Arial";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+
+    ctx.fillText( notes[i], plotLeft - 5, y);
+	ctx.textAlign = "left";
+	ctx.fillText( notes[i], plotRight + 5 , y);
+  }
+
+
+  for (let t = 0; t <= duration; t++) 
+  {
+    const x = timeToX(plotLeft,duration,plotWidth,t);
+
+    ctx.beginPath();
+
+    ctx.strokeStyle = (t%5 === 0)? "#cbd5e1": "#edf0f4";
+
+    ctx.lineWidth = (t%5 === 0)? 1.1: 0.7;
+
+    ctx.moveTo(x, plotTop);
+    ctx.lineTo(x, plotBottom);
+    ctx.stroke();
+
+    // Display labels every 5 seconds. The right edge is the newest sample on
+    // screen (0 = now while the scrollbar is at the right end); scrolling
+    // back shifts every label into the past.
+    if (t % 5 === 0) 
+	{
+      ctx.fillStyle = "#344054";
+      ctx.font = "12px Arial";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+
+      // x of this gridline in samples, converted to seconds relative to the
+      // newest sample on screen (0 = now while the window is live).
+      const seconds = (firstIndex + t * samplesPerSecond - (total - 1)) / samplesPerSecond;
+
+      ctx.fillText(String(Math.round(seconds)), x, plotBottom + 12);
+    }
+  }
+
+	ctx.fillStyle = "#202938";
+	ctx.font = "14px Arial";
+	ctx.textAlign = "center";
+	ctx.textBaseline = "alphabetic";
+
+	ctx.fillText( "Time (seconds)",plotLeft + plotWidth / 2,height - 10 );
+
+	ctx.save();
+
+	ctx.translate( 19, plotTop + plotHeight / 2 );
+
+	ctx.rotate(-Math.PI / 2);
+
+	ctx.textAlign = "center";
+	ctx.textBaseline = "alphabetic";
+
+	ctx.restore();
+
+	ctx.beginPath();
+
+	ctx.strokeStyle = "#1769e0";
+	ctx.lineWidth = 0.25;
+	ctx.lineJoin = "round";
+	ctx.lineCap = "round";
+
+	const usePitchErrorColours = false;
+
+	// Walk the visible window only. `previous` is null right after a gap, so
+	// the line restarts instead of bridging samples that were not recorded.
+	let previous = null;
+
+	for (let index = Math.max(firstIndex, 0); index <= lastIndex; index++) 
+	{
+		const sample = allData[index];
+
+		if (!sample || sample.frequency <= 0) 
+		{
+			ctx.beginPath();
+			previous = null;
+			continue;
+		}
+
+		const currentX = sampleToX(index);
+		const currentY = frequencyToY(plotBottom, plotHeight, sample.frequency);
+
+		if (previous === null) 
+		{
+			ctx.beginPath();
+			ctx.moveTo(currentX, currentY);
+			previous = { y: currentY };
+			continue;
+		}
+
+		const cents = sample.notedata ? sample.notedata.cents : 0;
+
+		if (usePitchErrorColours && Math.abs(currentY - previous.y) < 10) 
+		{
+			ctx.strokeStyle = cents > 20 ? "#FF1010" : (cents < -20 ? "#1010FF" : "#606060");
+		}
+		else 
+		{
+			ctx.strokeStyle = usePitchErrorColours ? "#606060" : "#1769e0";
+		}
+
+		ctx.lineTo(currentX, previous.y);
+
+		if (currentY !== previous.y) 
+		{
+			ctx.lineTo(currentX, currentY);
+		}	
+
+		ctx.stroke();
+
+		previous = { y: currentY };
+	}
+
+
+
+
+
+  // Plot border
+  ctx.strokeStyle = "#7b8797";
+  ctx.lineWidth = 1;
+  ctx.strokeRect( plotLeft,plotTop,plotWidth, plotHeight);
+
+  // Playback cursor: a vertical line at the audio position being played.
+  drawPlayhead(allData, firstIndex, plotLeft, plotTop, plotWidth, plotHeight);
+
+  // Keep the history scrollbar in step with the data length and the layout.
+  syncTimeline(total);
+}
+
+// Vertical line marking where the audio that is playing sits in the window.
+function drawPlayhead(allData, firstIndex, plotLeft, plotTop, plotWidth, plotHeight)
+{
+  const position = dataPositionForAudioSample(allData, playheadAudioSample);
+
+  if (position === null)
+  {
+	console.log("Invalid position");
+    return;
+  }
+
+  const x = plotLeft + ((position - firstIndex) / sampleWindow) * plotWidth;
+
+  if (x < plotLeft || x > plotLeft + plotWidth)
+  {
+    return;   // playing something that is scrolled out of view
+  }
+
+  ctx.save();
+
+  ctx.strokeStyle = "#e11d48";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 4]);
+
+  ctx.beginPath();
+  ctx.moveTo(x, plotTop);
+  ctx.lineTo(x, plotTop + plotHeight);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#e11d48";
+
+  ctx.beginPath();
+  ctx.arc(x, plotTop, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// History scrollbar
+//
+// The track is the full width of the plot area. The thumb is as long as the
+// fraction of the history that is on screen, and its position is the window's
+// position in the history: far left = oldest samples, far right = "now".
+// ---------------------------------------------------------------------------
+
+function timelineMetrics(total)
+{
+  const trackWidth = timeline.clientWidth;
+  const maxStart = Math.max(0, total - sampleWindow);
+  const visible = Math.min(total, sampleWindow);
+
+  // Keep a usable thumb even with a very long history.
+  const thumbWidth = maxStart > 0
+    ? Math.max(24, Math.round(trackWidth * visible / total))
+    : trackWidth;
+
+  return { trackWidth, maxStart, thumbWidth, travel: Math.max(0, trackWidth - thumbWidth) };
+}
+
+function syncTimeline(total)
+{
+  const metrics = timelineMetrics(total);
+  if (metrics.trackWidth <= 0) 
+  {
+    return;
+  }
+
+  const thumbWidth = metrics.thumbWidth + "px";
+
+  if (timelineThumb.style.width !== thumbWidth)
+  {
+    timelineThumb.style.width = thumbWidth;
+  }
+
+  const offset = metrics.maxStart > 0
+    ? (viewStart / metrics.maxStart) * metrics.travel
+    : 0;
+
+  // The transform is rewritten on every playback frame, so only touch the DOM
+  // when it actually moved.
+  const transform = `translateX(${offset}px)`;
+
+  if (timelineThumb.style.transform !== transform)
+  {
+    timelineThumb.style.transform = transform;
+  }
+
+  timeline.classList.toggle("is-empty", metrics.maxStart === 0);
+  timeline.classList.toggle("is-live", metrics.maxStart > 0 && viewStart >= metrics.maxStart);
+
+  timeline.setAttribute("aria-valuemax", String(metrics.maxStart));
+  timeline.setAttribute("aria-valuenow", String(Math.max(0, viewStart)));
+  timeline.setAttribute("aria-valuetext",
+    metrics.maxStart === 0
+      ? "All recorded samples are visible"
+      : `${Math.round((metrics.maxStart - viewStart) / samplesPerSecond)} seconds back from now`);
+}
+
+// Move the window to `start` (clamped) and repaint.
+function setViewStart(start)
+{
+  const total = data.length;
+  const maxStart = Math.max(0, total - sampleWindow);
+
+  viewStart = Math.min(Math.max(0, Math.round(start)), maxStart);
+  followLive = viewStart >= maxStart;
+
+  drawGraph(data);
+}
+
+function scrollBySamples(samples)
+{
+  const total = data.length;
+  const maxStart = Math.max(0, total - sampleWindow);
+  const base = followLive ? maxStart : viewStart;
+
+  setViewStart(base + samples);
+}
+
+let dragging = false;
+let dragGrabOffset = 0;
+
+function thumbOffsetFromPointer(event)
+{
+  const rect = timeline.getBoundingClientRect();
+  return Math.min(Math.max(0, event.clientX - rect.left - dragGrabOffset), timelineMetrics(data.length).travel);
+}
+
+function offsetToViewStart(offset)
+{
+  const metrics = timelineMetrics(data.length);
+  if (metrics.maxStart === 0 || metrics.travel <= 0) 
+  {
+    return metrics.maxStart;
+  }
+
+  return Math.round((offset / metrics.travel) * metrics.maxStart);
+}
+
+timeline.addEventListener("pointerdown", event =>
+{
+  if (event.button !== 0) 
+  {
+    return;
+  }
+
+  const metrics = timelineMetrics(data.length);
+  const thumbLeft = metrics.maxStart > 0 ? (viewStart / metrics.maxStart) * metrics.travel : 0;
+  const pointerX = event.clientX - timeline.getBoundingClientRect().left;
+
+  // Grab the thumb where it was clicked, or centre the thumb under the
+  // pointer when the track itself was clicked (native scrollbar behaviour).
+  dragGrabOffset = (pointerX >= thumbLeft && pointerX <= thumbLeft + metrics.thumbWidth)
+    ? pointerX - thumbLeft
+    : metrics.thumbWidth / 2;
+
+  dragging = true;
+
+  try
+  {
+    timeline.setPointerCapture(event.pointerId);
+  }
+  catch (error)
+  {
+    /* synthetic events have no active pointer to capture; dragging still works */
+  }
+
+  setViewStart(offsetToViewStart(thumbOffsetFromPointer(event)));
+
+  event.preventDefault();
+});
+
+timeline.addEventListener("pointermove", event =>
+{
+  if (!dragging) 
+  {
+    return;
+  }
+
+  setViewStart(offsetToViewStart(thumbOffsetFromPointer(event)));
+});
+
+function endDrag(event)
+{
+  if (!dragging) 
+  {
+    return;
+  }
+
+  dragging = false;
+
+  try
+  {
+    if (timeline.hasPointerCapture(event.pointerId)) 
+    {
+      timeline.releasePointerCapture(event.pointerId);
+    }
+  }
+  catch (error)
+  {
+    /* nothing captured */
+  }
+}
+
+timeline.addEventListener("pointerup", endDrag);
+timeline.addEventListener("pointercancel", endDrag);
+
+// Arrow keys / Home / End while the bar has focus.
+timeline.addEventListener("keydown", event =>
+{
+  const step = event.shiftKey ? Math.round(sampleWindow / 6) : 1;
+
+  switch (event.key) 
+  {
+    case "ArrowLeft":  scrollBySamples(-step); break;
+    case "ArrowRight": scrollBySamples(step);  break;
+    case "PageUp":     scrollBySamples(-sampleWindow); break;
+    case "PageDown":   scrollBySamples(sampleWindow);  break;
+    case "Home":       setViewStart(0); break;
+    case "End":        scrollBySamples(data.length); break;
+    default: return;
+  }
+
+  event.preventDefault();
+});
+
+// Wheel over the plot scrolls through the history too, so the thin bar does
+// not have to be aimed at. 100 px of wheel moves the window by roughly the
+// same fraction of the history as 100 px of the track.
+function wheelToSamples(rawDelta, deltaMode)
+{
+  const metrics = timelineMetrics(data.length);
+  if (metrics.trackWidth <= 0) 
+  {
+    return 0;
+  }
+
+  const pixels = rawDelta * (deltaMode === 1 ? 16 : (deltaMode === 2 ? 100 : 1));
+
+  return Math.round(pixels * sampleWindow / metrics.trackWidth);
+}
+
+canvas.addEventListener("wheel", event =>
+{
+  if (event.ctrlKey)   // leave pinch-zoom / ctrl+wheel alone
+  {
+    return;
+  }
+
+  if (data.length <= sampleWindow) 
+  {
+    return;
+  }
+
+  const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  const samples = wheelToSamples(raw, event.deltaMode);
+
+  if (!samples) 
+  {
+    return;
+  }
+
+  event.preventDefault();
+  scrollBySamples(samples);
+}, { passive: false });
+
+
+// ---------------------------------------------------------------------------
+// Audio recording and playback
+//
+// While the microphone runs, the input is copied into ~85 ms chunks. A chunk
+// is flagged whenever the pitch detector found a usable tone in that stretch
+// of audio. Playback stitches the flagged chunks together, so what you hear
+// is the notes and not the silence/noise around them.
+// ---------------------------------------------------------------------------
+
+const audioChunkSize = 4096;
+const audioChunks = [];                  // { samples: Float32Array, valid: boolean }
+let recordAudio = false;                  // the radio buttons switch capture on/off
+let chunkBaseSample = 0;                 // absolute index of audioChunks[0]
+let capturedSamples = 0;                 // absolute number of samples captured
+let captureSampleRate = 48000;
+let captureNode = null;
+let captureGain = null;
+let playbackContext = null;
+let playbackSource = null;
+let playbackBuffer = null;               // stitched recording, kept across pauses
+let playbackSegments = [];               // buffer offset -> source sample map
+let playbackStartTime = 0;
+let playbackStartOffset = 0;             // buffer offset the current source began at
+let playbackOffset = 0;                  // where a pause left off, in samples
+let playbackFrameId = null;
+let playheadAudioSample = null;          // absolute sample being played, or null
+
+// Keeps the stored audio inside the retention window. The oldest chunks are
+// dropped and `chunkBaseSample` moves with them, so the playback cursor still
+// points at the right pitch sample.
+function trimAudioChunks()
+{
+  const maxChunks = Math.ceil(maxRecordingSeconds * captureSampleRate / audioChunkSize);
+
+  while (audioChunks.length > maxChunks)
+  {
+    const dropped = audioChunks.shift();
+    chunkBaseSample += dropped.samples.length;
+  }
+}
+
+function startCapture(source)
+{
+  captureSampleRate = audioContext.sampleRate;
+
+  // ScriptProcessorNode is deprecated but needs no extra module file, which
+  // matters for a page that is opened straight from disk.
+  captureNode = audioContext.createScriptProcessor(audioChunkSize, 1, 1);
+
+  captureNode.onaudioprocess = event =>
+  {
+    // Capture can be switched off while the microphone keeps running.
+    if (!recordAudio)
+    {
+      return;
+    }
+
+    const input = event.inputBuffer.getChannelData(0);
+    const samples = new Float32Array(input.length);
+
+    samples.set(input);
+
+    audioChunks.push({ samples, valid: false });
+    capturedSamples += samples.length;
+
+    trimAudioChunks();
+  };
+
+  // A ScriptProcessorNode is only pulled when it reaches a destination. The
+  // muted gain does that without playing the microphone out of the speakers.
+  captureGain = audioContext.createGain();
+  captureGain.gain.value = 0;
+
+  source.connect(captureNode);
+  captureNode.connect(captureGain);
+  captureGain.connect(audioContext.destination);
+}
+
+function stopCapture()
+{
+  if (captureNode)
+  {
+    captureNode.onaudioprocess = null;
+    captureNode.disconnect();
+    captureNode = null;
+  }
+
+  if (captureGain)
+  {
+    captureGain.disconnect();
+    captureGain = null;
+  }
+}
+
+// Flag every chunk that overlaps the samples just analysed.
+function markAudioValid(fromSample, toSample)
+{
+  if (!recordAudio || audioChunks.length === 0)
+  {
+    return;
+  }
+
+  const first = Math.max(0, Math.floor((fromSample - chunkBaseSample) / audioChunkSize));
+  const last = Math.min(audioChunks.length - 1, Math.floor((toSample - chunkBaseSample) / audioChunkSize));
+
+  for (let i = first; i <= last; i++)
+  {
+    audioChunks[i].valid = true;
+  }
+}
+
+function recordingSeconds()
+{
+  let samples = 0;
+
+  for (const chunk of audioChunks)
+  {
+    if (chunk.valid)
+    {
+      samples += chunk.samples.length;
+    }
+  }
+
+  return samples / captureSampleRate;
+}
+
+function hasRecording()
+{
+  return audioChunks.some(chunk => chunk.valid);
+}
+
+// Concatenate the valid chunks, keeping short fades at the joins so the
+// trimmed edges do not click. Returns the buffer plus a map from buffer
+// offsets back to absolute sample numbers, which the playback cursor needs.
+function buildRecordingBuffer(context)
+{
+  const runs = [];
+  let currentRun = null;
+  let sourceSample = chunkBaseSample;
+
+  for (const chunk of audioChunks)
+  {
+    if (!chunk.valid)
+    {
+      currentRun = null;
+      sourceSample += chunk.samples.length;
+      continue;
+    }
+
+    if (!currentRun)
+    {
+      currentRun = { parts: [], length: 0, sourceStart: sourceSample };
+      runs.push(currentRun);
+    }
+
+    currentRun.parts.push(chunk.samples);
+    currentRun.length += chunk.samples.length;
+    sourceSample += chunk.samples.length;
+  }
+
+  const total = runs.reduce((sum, run) => sum + run.length, 0);
+
+  if (total === 0)
+  {
+    return null;
+  }
+
+  const buffer = context.createBuffer(1, total, captureSampleRate);
+  const out = buffer.getChannelData(0);
+  const fade = Math.min(Math.floor(captureSampleRate * 0.01), 512);   // 10 ms
+  const segments = [];
+  let offset = 0;
+
+  for (const run of runs)
+  {
+    segments.push({ bufferStart: offset, length: run.length, sourceStart: run.sourceStart });
+
+    for (const part of run.parts)
+    {
+      out.set(part, offset);
+      offset += part.length;
+    }
+
+    for (let i = 0; i < fade && i < run.length; i++)
+    {
+      out[offset - run.length + i] *= i / fade;
+      out[offset - 1 - i] *= i / fade;
+    }
+  }
+
+  return { buffer, segments };
+}
+
+function updatePlaybackButtons()
+{
+  const playButton = $("play-recording");
+  const rewindButton = $("rewind-playback");
+
+  const playing = playbackSource !== null;
+  const seconds = recordingSeconds();
+  const canPlay = recordAudio && seconds > 0;
+
+  playButton.textContent = playing
+    ? "Pause playback"
+    : (canPlay ? `Play recording (${seconds.toFixed(1)} s)` : "Play recording");
+
+  playButton.disabled = running || !canPlay;
+
+  // Rewind only makes sense while nothing is playing or recording.
+  rewindButton.disabled = running || playing || !canPlay;
+}
+
+// The radio buttons: keep the microphone running but stop (or resume) storing
+// audio for playback.
+function setRecordAudio(on)
+{
+  recordAudio = on;
+
+  if (!on)
+  {
+    // With no audio there is nothing to play, pause or rewind, so drop any
+    // session (this also stops playback and erases the cursor).
+    discardPlayback();
+  }
+
+  updatePlaybackButtons();
+}
+
+// Throws the playback session away and puts the position back at the start.
+// Used when the recording changes underneath it (new take, reset, end of the
+// recording), never for a plain pause.
+function discardPlayback()
+{
+  if (playbackFrameId !== null)
+  {
+    cancelAnimationFrame(playbackFrameId);
+    playbackFrameId = null;
+  }
+
+  if (playbackSource)
+  {
+    playbackSource.onended = null;
+
+    try
+    {
+      playbackSource.stop();
+    }
+    catch (error)
+    {
+      /* already stopped */
+    }
+
+    playbackSource = null;
+  }
+
+  if (playbackContext)
+  {
+    playbackContext.close().catch(() => {});
+    playbackContext = null;
+  }
+
+  playbackBuffer = null;
+  playbackSegments = [];
+  playbackOffset = 0;
+
+  if (playheadAudioSample !== null)
+  {
+    playheadAudioSample = null;
+    drawGraph(data);      // erase the cursor
+  }
+
+  updatePlaybackButtons();
+}
+
+// Stops the sound but remembers where it got to.
+function pausePlayback()
+{
+  if (!playbackSource || !playbackContext)
+  {
+    return;
+  }
+
+  const elapsed = playbackContext.currentTime - playbackStartTime;
+
+  playbackOffset = Math.round(playbackStartOffset + elapsed * captureSampleRate);
+
+  if (playbackOffset >= playbackBuffer.length)
+  {
+    playbackOffset = 0;   // paused right at the end: next play starts over
+  }
+
+  playbackSource.onended = null;
+
+  try
+  {
+    playbackSource.stop();
+  }
+  catch (error)
+  {
+    /* already stopped */
+  }
+
+  playbackSource = null;
+
+  if (playbackFrameId !== null)
+  {
+    cancelAnimationFrame(playbackFrameId);
+    playbackFrameId = null;
+  }
+
+  // Leave the cursor where the audio stopped so the position is visible.
+  playheadAudioSample = sourceSampleForPlaybackOffset(playbackOffset);
+  drawGraph(data);
+  updatePlaybackButtons();
+}
+
+// The "<<" button: back to the beginning of the recording.
+function rewindPlayback()
+{
+  if (running || playbackSource || !recordAudio)
+  {
+    return;
+  }
+
+  playbackOffset = 0;
+
+  // After a pause there is still a playback session (the buffer is kept), so
+  // put the line at the start of the audio and leave it visible there. Only
+  // when there is nothing to play does rewinding simply hide the line.
+  if (playbackBuffer && playbackSegments.length > 0)
+  {
+    playheadAudioSample = playbackSegments[0].sourceStart;
+    drawGraph(data);
+  }
+  else if (playheadAudioSample !== null)
+  {
+    playheadAudioSample = null;
+    drawGraph(data);
+  }
+
+  updatePlaybackButtons();
+}
+
+async function togglePlayback()
+{
+  if (playbackSource)
+  {
+    pausePlayback();
+    return;
+  }
+
+  if (running || !recordAudio || !hasRecording())
+  {
+    return;
+  }
+
+  // Build the playback buffer once per recording; a pause keeps it (and the
+  // context) alive so resuming is immediate.
+  if (!playbackContext || !playbackBuffer)
+  {
+    const context = new AudioContext();
+    const recording = buildRecordingBuffer(context);
+
+    if (!recording)
+    {
+      context.close();
+      return;
+    }
+
+    playbackContext = context;
+    playbackBuffer = recording.buffer;
+    playbackSegments = recording.segments;
+    playbackOffset = 0;
+  }
+
+  await playbackContext.resume();
+
+  const source = playbackContext.createBufferSource();
+
+  source.buffer = playbackBuffer;
+  source.connect(playbackContext.destination);
+
+  playbackStartOffset = playbackOffset;
+  playbackStartTime = playbackContext.currentTime;
+  playbackSource = source;
+
+  source.onended = () =>
+  {
+    if (playbackSource === source)
+    {
+      discardPlayback();      // played to the end: position back to the start
+    }
+  };
+
+  // Resume from the stored position instead of the beginning.
+  source.start(0, playbackOffset / captureSampleRate);
+
+  playheadAudioSample = sourceSampleForPlaybackOffset(playbackOffset);
+  playbackFrameId = requestAnimationFrame(playbackFrame);
+  updatePlaybackButtons();
+}
+
+// Called once per animation frame while the recording plays: convert the
+// playback clock into a position in the sample history and redraw the cursor.
+function playbackFrame()
+{
+  playbackFrameId = null;
+
+  if (!playbackSource || !playbackContext)
+  {
+    return;
+  }
+
+  // Buffer offset currently being heard: the pause position this source
+  // resumed from plus the time elapsed since it started.
+  const offset = playbackStartOffset + (playbackContext.currentTime - playbackStartTime) * captureSampleRate;
+  const sample = sourceSampleForPlaybackOffset(offset);
+
+  playheadAudioSample = sample;
+
+  const position = dataPositionForAudioSample(data, sample);
+
+  if (position !== null)
+  {
+    keepPlayheadVisible(position);
+  }
+
+  drawGraph(data);
+
+  playbackFrameId = requestAnimationFrame(playbackFrame);
+}
+
+// Buffer offset -> absolute sample number in the recording. Invalid stretches
+// were cut out of the buffer, so this cannot be a plain addition.
+function sourceSampleForPlaybackOffset(offset)
+{
+  for (let i = playbackSegments.length - 1; i >= 0; i--)
+  {
+    const segment = playbackSegments[i];
+
+    if (offset >= segment.bufferStart)
+    {
+      return segment.sourceStart + Math.min(offset - segment.bufferStart, segment.length);
+    }
+  }
+
+  return playbackSegments.length > 0 ? playbackSegments[0].sourceStart : null;
+}
+
+// Absolute audio sample -> fractional index into `data` (the plot's x axis is
+// sample index, not time), interpolating between the two nearest detections.
+function dataPositionForAudioSample(allData, sample)
+{
+  if (sample === null || allData.length === 0 || !Number.isFinite(allData[0].audioSample))
+  {
+    return null;
+  }
+
+  const firstSample = allData[0].audioSample;
+  const lastSample = allData[allData.length - 1].audioSample;
+
+  if (sample <= firstSample) return 0;
+  if (sample >= lastSample) return allData.length - 1;
+
+  let low = 0;
+  let high = allData.length - 1;
+
+  while (low < high)
+  {
+    const mid = (low + high + 1) >> 1;
+
+    if (allData[mid].audioSample <= sample)
+    {
+      low = mid;
+    }
+    else
+    {
+      high = mid - 1;
+    }
+  }
+
+  const from = allData[low];
+  const to = allData[low + 1];
+
+  if (!to || !Number.isFinite(to.audioSample) || to.audioSample <= from.audioSample)
+  {
+    return low;
+  }
+
+  return low + (sample - from.audioSample) / (to.audioSample - from.audioSample);
+}
+
+// Scroll the window so the cursor stays on screen during playback.
+function keepPlayheadVisible(position)
+{
+  if (position >= viewStart && position <= viewStart + sampleWindow - 1)
+  {
+    return;
+  }
+
+  const maxStart = Math.max(0, data.length - sampleWindow);
+
+  viewStart = Math.min(Math.max(0, Math.round(position - sampleWindow * 0.1)), maxStart);
+  followLive = viewStart >= maxStart;
+}
+
+
+
+
+function generateTestData()
+{
+  //const totalSamples = Math.round(duration * samplesPerSecond);
+
+  for (let i = 0; i <= 600; i++) 
+  {
+    const time = Number((i / samplesPerSecond).toFixed(1));
+
+    // Rise by one semitone at each whole-second boundary.
+    // Clamp to the final available note.
+    const semitonesUp = Math.min(Math.floor(time), notes.length - 1  );
+
+    const midiNote = startMidiNote + semitonesUp;
+
+    freq = midiToFrequency(midiNote);
+	
+
+	data.push({frequency: freq,clarity: 1,rms:0, notedata:{name: '', exact:0, cents:0, midi:0}});	
+  }
+}
+
+
+// No padding samples: the plot is right-aligned on the newest sample, so it
+// starts at the right edge and fills leftwards as the 60 s window fills up.
+
+//generateTestData();
+
+drawGraph(data);
+
+// The canvas now follows the layout, so redraw whenever the space it gets
+// changes: window resize, entering/leaving fullscreen, sidebar scrollbar
+// appearing, device pixel ratio change, ...
+let redrawQueued = false;
+
+function scheduleRedraw() 
+{
+  if (redrawQueued) 
+  {
+    return;
+  }
+
+  redrawQueued = true;
+
+  requestAnimationFrame(() => 
+  {
+    redrawQueued = false;
+    drawGraph(data);
+  });
+}
+
+if ("ResizeObserver" in window) 
+{
+  // Observe the container, not the canvas: the container is what the layout
+  // sizes, and the canvas is just told to be 100% of it.
+  new ResizeObserver(scheduleRedraw).observe(canvas.parentElement);
+}
+
+function canvasClicked(event)
+{
+let localX = event.clientX - canvas.offsetLeft;
+let localY = event.clientY - canvas.offsetTop;
+
+
+const rect = canvas.getBoundingClientRect();
+const width = Math.max(1, Math.floor(rect.width));
+const height = Math.max(1, Math.floor(rect.height));
+
+const plotLeft = margin.left;
+const plotRight = width - margin.right;
+const plotTop = margin.top;
+const plotBottom = height - margin.bottom;
+
+const plotWidth = plotRight - plotLeft;
+const plotHeight = plotBottom - plotTop;
+
+let graphX = localX - margin.left;
+
+drawPlayhead(data, 0, plotLeft, plotTop, plotWidth, plotHeight);
+
+console.log(canvas,graphX);
+}
+
+window.addEventListener("resize", scheduleRedraw);
+
+$("start-stop").addEventListener("click", startStop);
+$("fullscreen").addEventListener("click", fullscreen);
+$("reset-data").addEventListener("click", resetData);
+$("play-recording").addEventListener("click", togglePlayback);
+$("rewind-playback").addEventListener("click", rewindPlayback);
+$("record-audio-on").addEventListener("change", () => setRecordAudio(true));
+$("record-audio-off").addEventListener("change", () => setRecordAudio(false));
+canvas.addEventListener('click', canvasClicked);
+
+setRecordAudio($("record-audio-on").checked);
+
+// Space bar is the transport: start a take, or restart the current one.
+document.addEventListener("keydown", event =>
+{
+  if ((event.code !== "Space" && event.key !== " ") || event.repeat)
+  {
+    return;
+  }
+
+  const target = event.target;
+  const tag = target && target.tagName ? target.tagName : "";
+
+  // Leave text entry alone. The number field cannot hold spaces anyway, so
+  // the shortcut still works after editing the reference frequency.
+  if (tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable))
+  {
+    return;
+  }
+
+  if (tag === "INPUT")
+  {
+    const type = (target.type || "text").toLowerCase();
+
+    if (type === "text" || type === "search" || type === "email" ||
+        type === "password" || type === "url" || type === "tel")
+    {
+      return;
+    }
+  }
+
+  // Otherwise space would scroll the page, or re-activate the focused
+  // button/radio instead of doing the transport action.
+  event.preventDefault();
+  restartTake();
+});
+
+
+var elem = document.documentElement;
+
+/* View in fullscreen */
+function openFullscreen() 
+{
+  if (elem.requestFullscreen) 
+  {
+    return elem.requestFullscreen();
+  } else if (elem.webkitRequestFullscreen) 
+  { /* Safari */
+    return elem.webkitRequestFullscreen();
+  } 
+  else if (elem.msRequestFullscreen) 
+  { /* IE11 */
+    return elem.msRequestFullscreen();
+  }
+}
+
+/* Close fullscreen */
+function closeFullscreen() 
+{
+  if (document.exitFullscreen) 
+  {
+    return document.exitFullscreen();
+  } 
+  else if (document.webkitExitFullscreen)
+  { /* Safari */
+    return document.webkitExitFullscreen();
+  } else if (document.msExitFullscreen) 
+  { /* IE11 */
+    document.msExitFullscreen();
+  }
+}
+</script>
+</body>
+</html>
